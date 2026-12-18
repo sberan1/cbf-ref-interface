@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { categoryLabel, formatGameStart, formatKc } from '#lib/format.ts';
 
 	interface Game {
@@ -30,9 +31,11 @@
 		title: string;
 		games: Game[];
 		empty: string;
+		/** offer finding a replacement for ČBF delegations (PDR 0007) */
+		replace?: boolean;
 	}
 
-	let { title, games, empty }: Props = $props();
+	let { title, games, empty, replace = false }: Props = $props();
 </script>
 
 <section class="rounded-lg border border-line bg-surface">
@@ -100,6 +103,13 @@
 					{/if}
 					{#if g.colleagues}
 						<p class="mt-0.5 text-xs text-muted">s: {g.colleagues}</p>
+					{/if}
+					{#if replace && g.kind !== 'own'}
+						<a
+							href={resolve('/replacement/[game]', { game: String(g.id) })}
+							class="mt-1 inline-block text-xs text-accent hover:underline"
+							>Nemůžu – najít náhradu</a
+						>
 					{/if}
 				</li>
 			{/each}
