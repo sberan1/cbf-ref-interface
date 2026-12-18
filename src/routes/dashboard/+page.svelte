@@ -345,6 +345,7 @@
 		<GameList
 			title="Nejbližší zápasy"
 			games={data.upcoming}
+			replace
 			empty="Žádné nadcházející zápasy. ČBF zveřejňuje rozhodčí často až krátce před zápasem."
 		/>
 		<GameList title="Poslední zápasy" games={data.recent} empty="Žádné odehrané zápasy." />
