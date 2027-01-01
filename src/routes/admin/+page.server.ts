@@ -31,12 +31,12 @@ function decide(decision: ReviewDecision) {
 			if (err instanceof PairingError) return fail(400, { userId, error: err.message });
 			throw err;
 		}
-		log.info('account review', {
-			adminId: admin.id,
-			userId,
-			decision,
-			officialId: officialId ?? null
-		});
+		// userId (from the request) is the admin, accountId the reviewed account
+		log.audit(
+			'account.reviewed',
+			{ adminId: admin.id, accountId: userId, decision, officialId: officialId ?? null },
+			{ msg: 'account review' }
+		);
 		return { userId, done: decision };
 	};
 }

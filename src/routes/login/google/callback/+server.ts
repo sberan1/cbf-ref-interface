@@ -13,7 +13,8 @@ import {
 } from '#lib/server/auth/google.ts';
 import { createSession, setSessionCookie } from '#lib/server/auth/session.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { log } from '#lib/server/log.ts';
+import { errorMessage, log } from '#lib/server/log.ts';
+import { timeExternal } from '#lib/server/metrics.ts';
 import type { RequestHandler } from './$types';
 
 /** Google redirects back here; a valid code ends with a session and a redirect to `/`. */
@@ -26,7 +27,11 @@ export const GET: RequestHandler = async ({ cookies, url }) => {
 	cookies.delete(GOOGLE_STATE_COOKIE, { path: '/' });
 	cookies.delete(GOOGLE_VERIFIER_COOKIE, { path: '/' });
 	if (!state || !code || !storedState || !verifier || state !== storedState) {
-		log.warn('google sign-in: bad state', { hasCode: !!code, hasState: !!state });
+		log.audit(
+			'auth.login_failed',
+			{ reason: 'bad_state', hasCode: !!code, hasState: !!state },
+			{ level: 'warn', msg: 'google sign-in: bad state' }
+		);
 		redirect(303, '/login?error=state');
 	}
 
@@ -36,14 +41,18 @@ export const GET: RequestHandler = async ({ cookies, url }) => {
 			{ clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET },
 			url.origin
 		);
-		const tokens = await google.validateAuthorizationCode(code, verifier);
+		const tokens = await timeExternal('google', 'token', () =>
+			google.validateAuthorizationCode(code, verifier)
+		);
 		profile = profileFromIdToken(tokens.idToken(), GOOGLE_CLIENT_ID);
 	} catch (err) {
-		log.warn('google sign-in failed', { err: err instanceof Error ? err.message : String(err) });
-		redirect(
-			303,
-			`/login?error=${err instanceof Error && err.message.includes('e-mail') ? 'email' : 'google'}`
+		const reason = err instanceof Error && err.message.includes('e-mail') ? 'email' : 'google';
+		log.audit(
+			'auth.login_failed',
+			{ reason, err: errorMessage(err) },
+			{ level: 'warn', msg: 'google sign-in failed' }
 		);
+		redirect(303, `/login?error=${reason}`);
 	}
 
 	const db = getDb();
@@ -52,11 +61,15 @@ export const GET: RequestHandler = async ({ cookies, url }) => {
 		userId = await signInWithGoogle(db, profile, parseAdminEmails(ADMIN_EMAILS));
 	} catch (err) {
 		if (!(err instanceof AccountConflictError)) throw err;
-		log.warn('google sign-in: e-mail of another account', { err: err.message });
+		log.audit(
+			'auth.login_failed',
+			{ reason: 'conflict', err: err.message },
+			{ level: 'warn', msg: 'google sign-in: e-mail of another account' }
+		);
 		redirect(303, '/login?error=conflict');
 	}
 	const { token, expiresAt } = await createSession(db, userId);
-	log.info('signed in', { userId, provider: 'google' });
+	log.audit('auth.login', { userId, provider: 'google' }, { msg: 'signed in' });
 	setSessionCookie(cookies, token, expiresAt);
 	redirect(303, '/');
 };

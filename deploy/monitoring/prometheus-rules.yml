@@ -1,0 +1,110 @@
+# Alerting rules of the cbf-ref stack (ADR 0016), generated. For the host's Prometheus
+# (rule_files) with its Alertmanager, or imported into Grafana-managed alerting
+# (Alerting → Alert rules → Import). Every selector is limited to the cbf-ref-* jobs.
+groups:
+  - name: cbf-ref
+    rules:
+      - alert: CbfRefTargetDown
+        expr: up{job=~"cbf-ref-.*"} < 1
+        for: 5m
+        labels:
+          severity: critical
+          app: cbf-ref
+        annotations:
+          summary: 'Prometheus se nedostane k {{ $labels.job }} ({{ $labels.instance }}): služba neběží, nebo Prometheus není v síti cbf-ref-metrics.'
+      - alert: CbfRefPostgresDown
+        expr: pg_up{job=~"cbf-ref-.*"} < 1
+        for: 2m
+        labels:
+          severity: critical
+          app: cbf-ref
+        annotations:
+          summary: postgres-exporter běží, ale databáze cbf neodpovídá.
+      - alert: CbfRefHttp5xx
+        expr: sum(increase(http_requests_total{job="cbf-ref-app",status=~"5.."}[10m])) > 5
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: 'Aplikace za 10 minut vrátila {{ $value | printf "%.0f" }} odpovědí 5xx. Graylog: app_event:"error.unhandled".'
+      - alert: CbfRefUnhandledError
+        expr: sum(increase(audit_events_total{job=~"cbf-ref-.*",event="error.unhandled"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: 'V aplikaci nastala neošetřená chyba. Graylog: app_event:"error.unhandled".'
+      - alert: CbfRefErrorLogs
+        expr: sum by (job) (increase(log_messages_total{job=~"cbf-ref-.*",level="error"}[15m])) > 20
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: '{{ $labels.job }} zapsal za 15 minut {{ $value | printf "%.0f" }} chyb do logu. Graylog: app_level:error.'
+      - alert: CbfRefLoginFailures
+        expr: sum(increase(audit_events_total{job=~"cbf-ref-.*",event="auth.login_failed"}[15m])) > 10
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: 'Za 15 minut {{ $value | printf "%.0f" }} neúspěšných přihlášení. Graylog: app_event:"auth.login_failed".'
+      - alert: CbfRefAdminDenied
+        expr: sum(increase(audit_events_total{job=~"cbf-ref-.*",event="authz.denied",reason="not_admin"}[15m])) > 3
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: 'Přihlášený uživatel bez práv zkoušel admin stránky. Graylog: app_event:"authz.denied" AND app_reason:not_admin.'
+      - alert: CbfRefRateLimited
+        expr: sum(increase(ratelimit_exceeded_total{job=~"cbf-ref-.*"}[10m])) > 30
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: 'Za 10 minut {{ $value | printf "%.0f" }} odpovědí 429. Graylog: app_event:"ratelimit.exceeded".'
+      - alert: CbfRefCalendarGuessing
+        expr: sum(increase(audit_events_total{job=~"cbf-ref-.*",event="calendar.token_invalid"}[1h])) > 50
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: 'Za hodinu {{ $value | printf "%.0f" }} dotazů na neznámou adresu kalendáře. Graylog: app_event:"calendar.token_invalid".'
+      - alert: CbfRefSyncStale
+        expr: time() - max(cbf_scheduler_last_success_timestamp_seconds{job=~"cbf-ref-.*",schedule="window"}) > 28800
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: Scheduler přes 8 hodin nenaplánoval okno zápasů.
+      - alert: CbfRefCbfBlocked
+        expr: sum(increase(cbf_api_requests_total{job=~"cbf-ref-.*",outcome="blocked"}[30m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: ČBF odpověděla 403/429/503; worker na čas zastavil všechny dotazy (ADR 0005).
+      - alert: CbfRefDeadLetters
+        expr: sum(rabbitmq_detailed_queue_messages{job=~"cbf-ref-.*",queue=~"cbf\\..+\\.dead"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+          app: cbf-ref
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} úloh synchronizace selhalo natrvalo; po opravě npm run cbf -- requeue-dead.'
+      - alert: CbfRefPendingApproval
+        expr: max(app_accounts{job=~"cbf-ref-.*",status="waiting"}) > 0
+        for: 24h
+        labels:
+          severity: info
+          app: cbf-ref
+        annotations:
+          summary: Účet čeká přes den na schválení na /admin.

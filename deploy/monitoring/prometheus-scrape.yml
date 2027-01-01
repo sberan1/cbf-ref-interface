@@ -1,0 +1,36 @@
+# scrape_configs of the cbf-ref stack for the host's Prometheus (ADR 0016). Prometheus must be on
+# the Docker network cbf-ref-metrics (METRICS_NETWORK in .env), e.g. in its compose file:
+#
+#   services:
+#     prometheus:
+#       networks: [default, cbf-ref-metrics]
+#   networks:
+#     cbf-ref-metrics:
+#       external: true
+#
+# or once by hand (lost when the container is recreated):
+#   docker network connect cbf-ref-metrics <prometheus container>
+#
+# Keep the job names: the dashboards (grafana/*.json) and alerts (prometheus-rules.yml) select
+# on job=~"cbf-ref-.*". Paste the jobs below into your scrape_configs.
+scrape_configs:
+  # web app, sync worker and scheduler: prom-client on METRICS_PORT (src/lib/server/metrics.ts)
+  - job_name: cbf-ref-app
+    static_configs: [{ targets: ['cbf-ref-app:9464'] }]
+  - job_name: cbf-ref-worker
+    static_configs: [{ targets: ['cbf-ref-worker:9464'] }]
+  - job_name: cbf-ref-scheduler
+    static_configs: [{ targets: ['cbf-ref-scheduler:9464'] }]
+
+  # RabbitMQ's built-in rabbitmq_prometheus plugin: node totals, and messages per queue
+  - job_name: cbf-ref-rabbitmq
+    static_configs: [{ targets: ['cbf-ref-rabbitmq:15692'] }]
+  - job_name: cbf-ref-rabbitmq-queues
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count]
+    static_configs: [{ targets: ['cbf-ref-rabbitmq:15692'] }]
+
+  # only when POSTGRES_MONITOR_PASSWORD is set (deploy.sh starts postgres-exporter then)
+  - job_name: cbf-ref-postgres
+    static_configs: [{ targets: ['cbf-ref-postgres-exporter:9187'] }]

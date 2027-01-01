@@ -20,6 +20,16 @@ export IMAGE_TAG="$tag"
 proxy_network=$(sed -n 's/^PROXY_NETWORK=//p' .env | tail -n 1)
 proxy_network=${proxy_network:-nginx_default}
 docker network inspect "$proxy_network" >/dev/null 2>&1 || docker network create "$proxy_network"
+# the network other applications use to reach RabbitMQ (ADR 0015): nothing else of this stack is
+# on it, and --internal keeps it without a route to the outside
+amqp_network=$(sed -n 's/^AMQP_NETWORK=//p' .env | tail -n 1)
+amqp_network=${amqp_network:-cbf-ref-amqp}
+docker network inspect "$amqp_network" >/dev/null 2>&1 || docker network create --internal "$amqp_network"
+# the network the host's Prometheus scrapes the stack on (ADR 0016); join Prometheus to it once:
+# docker network connect cbf-ref-metrics <prometheus container>
+metrics_network=$(sed -n 's/^METRICS_NETWORK=//p' .env | tail -n 1)
+metrics_network=${metrics_network:-cbf-ref-metrics}
+docker network inspect "$metrics_network" >/dev/null 2>&1 || docker network create --internal "$metrics_network"
 # the app first: the logging stack (ADR 0009) is optional and must never block a deploy
 core="db rabbitmq migrate app worker scheduler"
 # shellcheck disable=SC2086
@@ -34,6 +44,15 @@ if grep -q '^GRAYLOG_PASSWORD_SECRET=..*' .env && grep -q '^GRAYLOG_ROOT_PASSWOR
 		echo "Warning: the logging stack did not start, see docker compose logs graylog" >&2
 else
 	echo "Logging stack skipped: set GRAYLOG_PASSWORD_SECRET and GRAYLOG_ROOT_PASSWORD in .env" >&2
+fi
+
+# Postgres metrics for the host's Prometheus (ADR 0016), optional as well
+if grep -q '^POSTGRES_MONITOR_PASSWORD=..*' .env; then
+	{ docker compose pull --quiet postgres-exporter &&
+		docker compose up --detach db-monitoring-role postgres-exporter; } ||
+		echo "Warning: postgres-exporter did not start, see docker compose logs db-monitoring-role" >&2
+else
+	echo "postgres-exporter skipped: set POSTGRES_MONITOR_PASSWORD in .env" >&2
 fi
 
 echo "Waiting for the app to become healthy…"

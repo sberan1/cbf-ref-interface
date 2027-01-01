@@ -86,8 +86,13 @@ export async function saveOwnGame(
 	return updated.length > 0;
 }
 
-export async function deleteOwnGame(db: DbOrTx, userId: number, id: number) {
-	await db.delete(appOwnGame).where(and(eq(appOwnGame.id, id), eq(appOwnGame.userId, userId)));
+/** Deletes one of the user's own games; false when it is not theirs or does not exist. */
+export async function deleteOwnGame(db: DbOrTx, userId: number, id: number): Promise<boolean> {
+	const rows = await db
+		.delete(appOwnGame)
+		.where(and(eq(appOwnGame.id, id), eq(appOwnGame.userId, userId)))
+		.returning({ id: appOwnGame.id });
+	return rows.length > 0;
 }
 
 /** Own games as rows of the game lists on the dashboard, next to the ČBF delegations. */

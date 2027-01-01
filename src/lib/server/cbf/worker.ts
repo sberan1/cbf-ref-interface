@@ -4,6 +4,7 @@ import { fetchLog } from '../db/schema';
 import { currentSeasonYear, requireDatabaseUrl, type CbfConfig } from './config';
 import { CbfHttpClient } from './http';
 import { errorMessage, log } from './log';
+import { cbfTaskDuration, cbfTasks } from '../metrics';
 import { handleFetchTask, type PipelineDeps } from './pipeline/fetch';
 import { isRetryable } from './pipeline/errors';
 import { handleNormalizeTask } from './pipeline/normalize';
@@ -25,7 +26,7 @@ async function settleFailure(
 	>[1],
 	err: unknown,
 	maxAttempts: number
-) {
+): Promise<'retry' | 'dead'> {
 	const message = errorMessage(err);
 	const attempt = task.attempt + 1;
 	// endpoint / params / reason as separate fields, to filter in Graylog (app_endpoint, …)
@@ -40,9 +41,29 @@ async function settleFailure(
 	if (isRetryable(err) && attempt < maxAttempts) {
 		log.warn('task failed, will retry', fields);
 		await broker.retry(role, { ...task, attempt }, message);
-	} else {
-		log.error('task failed permanently', fields);
-		await broker.dead(role, { ...task, attempt }, message);
+		return 'retry';
+	}
+	log.error('task failed permanently', fields);
+	await broker.dead(role, { ...task, attempt }, message);
+	return 'dead';
+}
+
+/** Runs one task and counts it for Grafana (ADR 0016): ok, retry or dead, and its duration. */
+async function measured(
+	role: QueueRole,
+	endpoint: string,
+	run: () => Promise<unknown>,
+	fail: (err: unknown) => Promise<'retry' | 'dead'>
+) {
+	const end = cbfTaskDuration.startTimer({ role, endpoint });
+	let outcome: 'ok' | 'retry' | 'dead' = 'ok';
+	try {
+		await run();
+	} catch (err) {
+		outcome = await fail(err);
+	} finally {
+		end();
+		cbfTasks.inc({ role, endpoint, outcome });
 	}
 }
 
@@ -88,13 +109,16 @@ export async function runWorker(
 			consumers.push(
 				await b.consume('fetch', 1, async (body) => {
 					const parsed = fetchTaskSchema.safeParse(body);
-					if (!parsed.success)
+					if (!parsed.success) {
+						cbfTasks.inc({ role: 'fetch', endpoint: 'unknown', outcome: 'invalid' });
 						return b.dead('fetch', body, `invalid task: ${parsed.error.message}`);
-					try {
-						await handleFetchTask({ ...deps, http }, parsed.data);
-					} catch (err) {
-						await settleFailure(b, 'fetch', parsed.data, err, config.maxAttempts);
 					}
+					await measured(
+						'fetch',
+						parsed.data.endpoint,
+						() => handleFetchTask({ ...deps, http }, parsed.data),
+						(err) => settleFailure(b, 'fetch', parsed.data, err, config.maxAttempts)
+					);
 				})
 			);
 		}
@@ -103,13 +127,15 @@ export async function runWorker(
 				await b.consume('normalize', config.normalizePrefetch, async (body) => {
 					const parsed = normalizeTaskSchema.safeParse(body);
 					if (!parsed.success) {
+						cbfTasks.inc({ role: 'normalize', endpoint: 'unknown', outcome: 'invalid' });
 						return b.dead('normalize', body, `invalid task: ${parsed.error.message}`);
 					}
-					try {
-						await handleNormalizeTask(deps, parsed.data);
-					} catch (err) {
-						await settleFailure(b, 'normalize', parsed.data, err, config.maxAttempts);
-					}
+					await measured(
+						'normalize',
+						parsed.data.endpoint,
+						() => handleNormalizeTask(deps, parsed.data),
+						(err) => settleFailure(b, 'normalize', parsed.data, err, config.maxAttempts)
+					);
 				})
 			);
 		}

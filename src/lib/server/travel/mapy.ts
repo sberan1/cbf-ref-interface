@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '../db/client';
 import { appGeoCache, appRouteCache } from '../db/schema';
 import { log } from '../log';
+import { timeExternal } from '../metrics';
 
 export interface Point {
 	lat: number;
@@ -60,7 +61,13 @@ export function mapyProvider(apiKey: string, fetchFn: typeof fetch = fetch): Map
 		for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 		url.searchParams.set('lang', 'cs');
 		url.searchParams.set('apikey', apiKey);
-		const res = await fetchFn(url, { signal: AbortSignal.timeout(10_000) });
+		const res = await timeExternal(
+			'mapy',
+			path === 'routing/route' ? 'route' : path,
+			() => fetchFn(url, { signal: AbortSignal.timeout(10_000) }),
+			(r) =>
+				r.ok ? 'ok' : r.status === 429 ? 'rate_limited' : r.status >= 500 ? 'server' : 'client'
+		);
 		if (!res.ok) throw new MapyError(`Mapy.com ${path}: HTTP ${res.status}`);
 		return res.json();
 	}

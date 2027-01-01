@@ -37,13 +37,20 @@ export const actions: Actions = {
 		if (!(await saveOwnGame(getDb(), user.id, parsed.data, id))) {
 			return fail(404, { error: 'Zápas nebyl nalezen.', values });
 		}
-		log.info('own game saved', { userId: user.id, created: id === undefined });
+		log.audit(
+			'own_game.saved',
+			{ userId: user.id, created: id === undefined },
+			{ msg: 'own game saved' }
+		);
 		return { saved: true };
 	},
 	delete: async ({ locals, request }) => {
 		const user = requireApproved(locals.user);
 		const id = idOf((await request.formData()).get('id'));
-		if (id !== undefined) await deleteOwnGame(getDb(), user.id, id);
+		if (id !== undefined) {
+			const deleted = await deleteOwnGame(getDb(), user.id, id);
+			log.audit('own_game.deleted', { ownGameId: id, deleted });
+		}
 		return { deleted: true };
 	}
 };
