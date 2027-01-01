@@ -182,7 +182,7 @@ export const mealRates: MealRates[] = [
 	{
 		validFrom: '2027-01-01',
 		provenance: 'document',
-		source: 'Přehled odměn rozhodčích 2026/27 v4 (e-mail ČABR o zvýšení od 1. 1. 2027)',
+		source: 'Přehled odměn rozhodčích 2026/27 (aktualizace k 1. 1. 2027)',
 		tiers: [
 			{ hours: 5, amount: 162 },
 			{ hours: 12, amount: 245 },
