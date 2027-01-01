@@ -75,6 +75,12 @@ describe('rates', () => {
 		expect(mealFor('2022-08-19')!.tiers.map((t) => t.amount)).toEqual([99, 151, 237]);
 		expect(mealFor('2022-08-20')!.tiers.map((t) => t.amount)).toEqual([120, 181, 284]);
 		expect(mealFor('2024-05-01')!.tiers.map((t) => t.amount)).toEqual([140, 212, 333]);
+		// raised from 1. 1. 2027 (ČABR e-mail, overview 2026/27 v4)
+		expect(mealFor('2026-12-31')!.tiers.map((t) => t.amount)).toEqual([155, 236, 370]);
+		expect(mealFor('2027-01-01')!.tiers.map((t) => t.amount)).toEqual([162, 245, 385]);
+		expect(mealAmount(mealFor('2027-03-06')!, 12)).toBe(162);
+		expect(mealAmount(mealFor('2027-03-06')!, 12.5)).toBe(245);
+		expect(mealAmount(mealFor('2027-03-06')!, 18.5)).toBe(385);
 		expect(mealFor('2016-12-31')).toBeUndefined();
 	});
 });
