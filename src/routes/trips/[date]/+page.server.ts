@@ -243,7 +243,11 @@ export const actions: Actions = {
 			extraCost: extraCost ?? null,
 			note: note ?? null
 		});
-		log.info('trip saved', { userId: user.id, date: row.day.date, mode, stops: resolved.length });
+		log.audit(
+			'trip.saved',
+			{ userId: user.id, date: row.day.date, mode, stops: resolved.length },
+			{ msg: 'trip saved' }
+		);
 		return { saved: true };
 	},
 
@@ -301,7 +305,7 @@ export const actions: Actions = {
 			lon: found.lon,
 			userId: user.id
 		});
-		log.info('venue fixed', { userId: user.id, venueId, ...r });
+		log.audit('venue.fixed', { userId: user.id, venueId, ...r }, { msg: 'venue fixed' });
 		return { venueFixed: venueId, ...r };
 	},
 
@@ -313,15 +317,21 @@ export const actions: Actions = {
 			return fail(400, { venueError: 'Tahle hala k tomuto dni nepatří.', venueId });
 		}
 		const r = await clearVenueFix(db, getMaps(db), venueId);
-		log.info('venue fix removed', { userId: user.id, venueId, ...r });
+		log.audit(
+			'venue.fix_removed',
+			{ userId: user.id, venueId, ...r },
+			{ msg: 'venue fix removed' }
+		);
 		return { venueFixed: venueId, reverted: true, ...r };
 	},
 
 	reset: async ({ locals, params }) => {
 		const { user, db, row } = await dayOf(locals, params.date);
-		await db
+		const deleted = await db
 			.delete(appTrip)
-			.where(and(eq(appTrip.userId, user.id), eq(appTrip.date, row.day.date)));
+			.where(and(eq(appTrip.userId, user.id), eq(appTrip.date, row.day.date)))
+			.returning({ id: appTrip.id });
+		log.audit('trip.reset', { date: row.day.date, deleted: deleted.length });
 		return { reset: true };
 	}
 };

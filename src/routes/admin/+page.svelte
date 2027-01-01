@@ -107,13 +107,14 @@
 								</button>
 							</form>
 						{/if}
-						{#if a.paired.id}
+						{#if a.paired.id || a.status === 'rejected'}
+							<!-- a rejected account may not search or ask again until an admin resets it here -->
 							<form method="POST" action="?/revoke" use:enhance>
 								<input type="hidden" name="userId" value={a.id} />
 								<button
 									class="rounded-md border border-line px-3 py-1.5 text-sm hover:border-accent"
 								>
-									Zrušit spárování
+									{a.paired.id ? 'Zrušit spárování' : 'Povolit nový výběr'}
 								</button>
 							</form>
 						{/if}

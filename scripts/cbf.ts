@@ -17,7 +17,25 @@ import {
 import { runDiscovery } from '../src/lib/server/cbf/discovery';
 import { endpoints, isEndpointKey, normalizeParams } from '../src/lib/server/cbf/endpoints';
 import { CbfHttpClient } from '../src/lib/server/cbf/http';
-import { dueJobs, markDone, type CronState } from '../src/lib/server/cbf/cron';
+import { deleteExpiredSessions } from '../src/lib/server/auth/session';
+import { accountStats } from '../src/lib/server/auth/stats';
+import {
+	appAccounts,
+	appCalendarFeeds,
+	appSessions,
+	metricsPort,
+	prime,
+	schedulerEnqueued,
+	schedulerLastSuccess,
+	schedulerRuns,
+	startMetricsServer
+} from '../src/lib/server/metrics';
+import {
+	dueJobs,
+	markDone,
+	SESSION_CLEANUP_EVERY_MS,
+	type CronState
+} from '../src/lib/server/cbf/cron';
 import { errorMessage, log } from '../src/lib/server/cbf/log';
 import { Broker, type QueueRole } from '../src/lib/server/cbf/queue/broker';
 import { RateLimiter } from '../src/lib/server/cbf/rate-limiter';
@@ -115,6 +133,18 @@ function scopeFrom(config: CbfConfig, values: { areas?: string; genders?: string
 	};
 }
 
+/** Prometheus metrics of the worker and the scheduler on METRICS_PORT (ADR 0016). */
+function serveMetrics() {
+	const port = metricsPort();
+	if (port === null) return;
+	startMetricsServer(port, (err) => log.error('metrics server failed', { err: errorMessage(err) }));
+}
+
+function jobSucceeded(job: string, now: Date) {
+	schedulerRuns.inc({ schedule: job, outcome: 'ok' });
+	schedulerLastSuccess.set({ schedule: job }, now.getTime() / 1000);
+}
+
 async function main() {
 	loadEnvFile();
 	const [command, ...rest] = process.argv.slice(2);
@@ -123,6 +153,7 @@ async function main() {
 
 	switch (command) {
 		case 'worker': {
+			serveMetrics();
 			const { values } = parseArgs({ args: rest, options: { role: { type: 'string' } } });
 			const role = values.role ?? 'all';
 			if (!['all', 'fetch', 'normalize'].includes(role)) throw new Error(`Unknown role ${role}`);
@@ -135,15 +166,45 @@ async function main() {
 		}
 
 		case 'scheduler': {
+			serveMetrics();
+			prime(
+				schedulerRuns,
+				['daily', 'window', 'sessions'].flatMap((schedule) =>
+					['ok', 'error'].map((outcome) => ({ schedule, outcome }))
+				)
+			);
 			const signal = abortOnSignals();
-			let state: CronState = { lastDaily: null, lastWindow: null };
+			let state: CronState = { lastDaily: null, lastWindow: null, lastSessions: null };
 			log.info('scheduler started', {
 				dailyAt: config.dailyAt,
 				windowEveryHours: config.windowEveryMs / 3600_000
 			});
 			while (!signal.aborted) {
 				const now = new Date();
-				for (const job of dueJobs(state, now, config)) {
+				const jobOpts = { ...config, sessionsEveryMs: SESSION_CLEANUP_EVERY_MS };
+				for (const job of dueJobs(state, now, jobOpts)) {
+					if (job === 'sessions') {
+						try {
+							const { deleted, stats } = await withDb(config, async (db) => ({
+								deleted: await deleteExpiredSessions(db, now),
+								stats: await accountStats(db, now)
+							}));
+							state = markDone(state, job, now);
+							jobSucceeded(job, now);
+							for (const [status, n] of Object.entries(stats.accounts)) {
+								appAccounts.set({ status }, n);
+							}
+							appSessions.set(stats.sessions);
+							appCalendarFeeds.set(stats.calendarFeeds);
+							log.audit('session.cleanup', { deleted, sessions: stats.sessions });
+						} catch (err) {
+							schedulerRuns.inc({ schedule: job, outcome: 'error' });
+							log.error('session cleanup failed, retrying next minute', {
+								err: errorMessage(err)
+							});
+						}
+						continue;
+					}
 					const seasonYear = currentSeasonYear(config, now);
 					try {
 						const tasks =
@@ -158,8 +219,11 @@ async function main() {
 									);
 						const n = await withBroker(config, (b) => enqueue(b, tasks));
 						state = markDone(state, job, now);
+						jobSucceeded(job, now);
+						schedulerEnqueued.inc({ schedule: job }, n);
 						log.info(`${job} enqueued`, { tasks: n });
 					} catch (err) {
+						schedulerRuns.inc({ schedule: job, outcome: 'error' });
 						log.error(`${job} failed, retrying next minute`, { err: errorMessage(err) });
 					}
 				}

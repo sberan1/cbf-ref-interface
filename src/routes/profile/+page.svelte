@@ -195,4 +195,17 @@
 				{form.placeError}
 			</p>{/if}
 	</section>
+
+	<section class="rounded-lg border border-line bg-surface p-4">
+		<h2 class="text-sm font-semibold">Přihlášení</h2>
+		<p class="mt-1 text-xs text-muted">
+			Přihlášení platí 30 dní, pak se přihlásíš přes Google znovu. Když jsi zůstal přihlášený na
+			cizím nebo ztraceném zařízení, odhlas se všude, i tady.
+		</p>
+		<form method="POST" action="?/logoutAll" class="mt-3">
+			<button class="rounded-md border border-line px-3 py-1.5 text-sm hover:border-danger"
+				>Odhlásit ze všech zařízení</button
+			>
+		</form>
+	</section>
 </div>

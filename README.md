@@ -93,7 +93,13 @@ Za HTTP proxy (např. cloudový sandbox) potřebuje Node `fetch` proměnnou `NOD
   Mapy.com.
 - **Profil** (`/profile`): bydliště a uložená místa.
 - **Logy:** web, worker i scheduler píšou JSON řádky (`src/lib/server/log.ts`). Na VPS je
-  sbírá Graylog (ADR 0009).
+  sbírá Graylog (ADR 0009). Bezpečnostní události mají stálý název v poli `event`, IP a ID účtu
+  (ADR 0012). Tokeny, cookies, adresy ani obsah formulářů se nelogují.
+- **Zabezpečení:** limity požadavků s odpovědí 429 (ADR 0011), session nejvýš 30 dní
+  a odhlášení ze všech zařízení v Profilu (ADR 0013), bezpečnostní hlavičky a CSP v režimu
+  report-only (ADR 0014).
+- **Metriky:** app, worker a scheduler mají Prometheus `/metrics` na portu 9464, mimo proxy
+  (ADR 0016). Úryvek pro Prometheus, alerty a dashboardy pro Grafanu jsou v `deploy/monitoring/`.
 
 Lokálně potřebuješ `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (redirect
 `http://localhost:5173/login/google/callback`) a svůj e-mail v `ADMIN_EMAILS`. `MAPY_API_KEY` je
@@ -109,7 +115,9 @@ SSH (`docker compose`). Nastavení VPS, secrets, nginx a první spuštění popi
 ## Testy
 
 ```sh
-npm run test:unit -- --run   # vitest (parsery, časová zóna, delegace, plánování)
+npm run test:unit -- --run   # vitest (parsery, časová zóna, delegace, plánování, zabezpečení)
+# integrační testy nad Postgresem (session, logy akcí, /pair); bez proměnné se přeskočí
+TEST_DATABASE_URL=postgres://cbf:cbf@localhost:5432/cbftest npm run test:unit -- --run
 npm run check && npm run lint
 docker build -t cbf-ref:test . && scripts/docker-smoke-test.sh cbf-ref:test   # produkční image
 ```

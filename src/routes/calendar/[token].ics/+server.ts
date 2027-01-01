@@ -6,6 +6,7 @@ import {
 } from '#lib/server/calendar/feed.ts';
 import { renderCalendar } from '#lib/server/calendar/ics.ts';
 import { getDb } from '#lib/server/db/index.ts';
+import { log } from '#lib/server/log.ts';
 import { feeIndex, personFees } from '#lib/server/referee/earnings.ts';
 import { listOwnGames } from '#lib/server/referee/own-games.ts';
 import { personOfficialIds, pragueToday } from '#lib/server/referee/queries.ts';
@@ -18,7 +19,11 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = async ({ params, url }) => {
 	const db = getDb();
 	const owner = await calendarOwner(db, params.token);
-	if (!owner) return new Response('Not found', { status: 404 });
+	if (!owner) {
+		// a revoked address still polled by a calendar, or someone guessing; never the token itself
+		log.audit('calendar.token_invalid');
+		return new Response('Not found', { status: 404 });
+	}
 
 	const now = new Date();
 	const today = pragueToday(now);

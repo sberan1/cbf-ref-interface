@@ -68,6 +68,13 @@ services:
     networks:
       default:
         aliases: [cbf-ref-rabbitmq]
+      # shared with other applications (ADR 0015): they join only this network, where RabbitMQ is
+      # the one member, so Postgres, MongoDB and OpenSearch stay out of their reach
+      amqp:
+        aliases: [cbf-ref-rabbitmq]
+      # Prometheus metrics (rabbitmq_prometheus plugin, port 15692), ADR 0016
+      metrics:
+        aliases: [cbf-ref-rabbitmq]
     # the node name (rabbit@rabbitmq) selects the data directory, so it must survive recreation
     hostname: rabbitmq
     environment:
@@ -107,6 +114,9 @@ services:
       # a reverse proxy running in Docker (Nginx Proxy Manager) reaches the app as cbf-ref-app:3000
       proxy:
         aliases: [cbf-ref-app]
+      # Prometheus scrapes cbf-ref-app:9464 (ADR 0016)
+      metrics:
+        aliases: [cbf-ref-app]
     depends_on:
       db:
         condition: service_healthy
@@ -129,12 +139,20 @@ services:
     <<: *app
     command: ['node', 'dist/cbf.js', 'worker']
     stop_grace_period: 60s
+    networks:
+      default:
+      metrics:
+        aliases: [cbf-ref-worker]
     depends_on: *after-migrations
 
   # enqueues the daily refresh (CBF_DAILY_AT) and the game window (CBF_WINDOW_EVERY_HOURS)
   scheduler:
     <<: *app
     command: ['node', 'dist/cbf.js', 'scheduler']
+    networks:
+      default:
+      metrics:
+        aliases: [cbf-ref-scheduler]
     depends_on: *after-migrations
 
   # --- logging (ADR 0009) ---------------------------------------------------------------------
@@ -259,10 +277,66 @@ services:
         condition: service_started
     logging: *local-logging
 
+  # --- metrics for the existing Prometheus (ADR 0016) ---------------------------------------
+  # App, worker and scheduler serve /metrics on METRICS_PORT and RabbitMQ on 15692; with
+  # postgres-exporter they join the external `metrics` network, where the host's Prometheus
+  # scrapes them (deploy/monitoring/prometheus-scrape.yml). deploy.sh starts the exporter when
+  # POSTGRES_MONITOR_PASSWORD is set in .env.
+
+  # one-shot: the read-only role postgres-exporter signs in with (pg_monitor, no table access)
+  db-monitoring-role:
+    image: postgres:17
+    restart: 'no'
+    environment:
+      PGHOST: cbf-ref-db
+      PGUSER: cbf
+      PGDATABASE: cbf
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      MONITOR_PASSWORD: ${POSTGRES_MONITOR_PASSWORD:-}
+    entrypoint: ['sh', '-c']
+    command:
+      - |
+        test -n "$$MONITOR_PASSWORD" || { echo 'POSTGRES_MONITOR_PASSWORD is not set' >&2; exit 1; }
+        printf '%s\n' \
+          "SELECT format('CREATE ROLE cbf_monitor LOGIN PASSWORD %L', :'pw') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'cbf_monitor') \gexec" \
+          "SELECT format('ALTER ROLE cbf_monitor LOGIN PASSWORD %L', :'pw') \gexec" \
+          'GRANT pg_monitor TO cbf_monitor;' |
+          psql -v ON_ERROR_STOP=1 -q -v pw="$$MONITOR_PASSWORD"
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *local-logging
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: cbf-ref-db:5432/cbf?sslmode=disable
+      DATA_SOURCE_USER: cbf_monitor
+      DATA_SOURCE_PASS: ${POSTGRES_MONITOR_PASSWORD:-}
+    read_only: true
+    mem_limit: 64m
+    networks:
+      default:
+      metrics:
+        aliases: [cbf-ref-postgres-exporter]
+    depends_on:
+      db-monitoring-role:
+        condition: service_completed_successfully
+    logging: *local-logging
+
 networks:
   # the reverse proxy's network (it belongs to the proxy's own stack); deploy.sh creates it if missing
   proxy:
     name: ${PROXY_NETWORK:-nginx_default}
+    external: true
+  # RabbitMQ for other applications (ADR 0015); deploy.sh creates it as --internal if missing
+  amqp:
+    name: ${AMQP_NETWORK:-cbf-ref-amqp}
+    external: true
+  # metrics for the host's Prometheus (ADR 0016); deploy.sh creates it as --internal if missing
+  metrics:
+    name: ${METRICS_NETWORK:-cbf-ref-metrics}
     external: true
 
 volumes:

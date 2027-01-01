@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { CbfConfig } from './config';
-import { buildUrl, type EndpointDef, type Params } from './endpoints';
+import { buildUrl, endpointKeys, type EndpointDef, type Params } from './endpoints';
 import { log } from './log';
+import { cbfApiBytes, cbfApiDuration, cbfApiRequests, prime } from '../metrics';
 import type { RateLimiter } from './rate-limiter';
 
 export interface FetchResult {
@@ -57,7 +58,14 @@ export class CbfHttpClient {
 	constructor(
 		private readonly config: CbfConfig['http'],
 		private readonly limiter: RateLimiter
-	) {}
+	) {
+		// every endpoint × outcome at 0, so that the first block after a start reaches the alert
+		const outcomes = ['ok', 'not_found', 'blocked', 'server', 'client', 'timeout', 'network'];
+		prime(
+			cbfApiRequests,
+			endpointKeys.flatMap((endpoint) => outcomes.map((outcome) => ({ endpoint, outcome })))
+		);
+	}
 
 	url(def: EndpointDef, params: Params): string {
 		return buildUrl(this.config.baseUrl, def, params);
@@ -68,6 +76,23 @@ export class CbfHttpClient {
 	 * everything else rejects with CbfHttpError.
 	 */
 	async get(def: EndpointDef, params: Params): Promise<FetchResult> {
+		const endpoint = def.key;
+		try {
+			const result = await this.request(def, params);
+			cbfApiRequests.inc({ endpoint, outcome: result.status === 404 ? 'not_found' : 'ok' });
+			cbfApiDuration.observe({ endpoint }, result.durationMs / 1000);
+			cbfApiBytes.inc({ endpoint }, result.byteSize);
+			return result;
+		} catch (err) {
+			if (err instanceof CbfHttpError) {
+				cbfApiRequests.inc({ endpoint, outcome: err.kind });
+				cbfApiDuration.observe({ endpoint }, err.durationMs / 1000);
+			}
+			throw err;
+		}
+	}
+
+	private async request(def: EndpointDef, params: Params): Promise<FetchResult> {
 		const url = this.url(def, params);
 		await this.limiter.acquire();
 		const startedAt = new Date();

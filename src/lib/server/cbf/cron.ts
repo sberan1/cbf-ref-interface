@@ -2,6 +2,7 @@
  * In-process scheduler of the recurring sync plans (ADR 0007): `daily` once a day at a fixed
  * Europe/Prague time, `window` every few hours. Replaces host cron in the Docker deployment.
  * Both jobs only enqueue tasks; freshness checks keep reruns (e.g. after a deploy) cheap.
+ * `sessions` deletes expired web sessions every hour (ADR 0013).
  */
 const pragueClockFormat = new Intl.DateTimeFormat('en-CA', {
 	timeZone: 'Europe/Prague',
@@ -23,9 +24,14 @@ export interface CronState {
 	lastDaily: string | null;
 	/** epoch ms of the last window run */
 	lastWindow: number | null;
+	/** epoch ms of the last session cleanup */
+	lastSessions?: number | null;
 }
 
-export type CronJob = 'daily' | 'window';
+export type CronJob = 'daily' | 'window' | 'sessions';
+
+/** How often the scheduler deletes expired sessions. */
+export const SESSION_CLEANUP_EVERY_MS = 3600_000;
 
 /**
  * Jobs due at `now`. Daily runs once per Prague day as soon as the clock passes `dailyAt` (so a
@@ -34,7 +40,7 @@ export type CronJob = 'daily' | 'window';
 export function dueJobs(
 	state: CronState,
 	now: Date,
-	opts: { dailyAt: string; windowEveryMs: number }
+	opts: { dailyAt: string; windowEveryMs: number; sessionsEveryMs?: number }
 ): CronJob[] {
 	const jobs: CronJob[] = [];
 	const { date, time } = pragueClock(now);
@@ -42,11 +48,17 @@ export function dueJobs(
 	if (state.lastWindow === null || now.getTime() - state.lastWindow >= opts.windowEveryMs) {
 		jobs.push('window');
 	}
+	if (
+		opts.sessionsEveryMs !== undefined &&
+		(state.lastSessions == null || now.getTime() - state.lastSessions >= opts.sessionsEveryMs)
+	) {
+		jobs.push('sessions');
+	}
 	return jobs;
 }
 
 export function markDone(state: CronState, job: CronJob, now: Date): CronState {
-	return job === 'daily'
-		? { ...state, lastDaily: pragueClock(now).date }
-		: { ...state, lastWindow: now.getTime() };
+	if (job === 'daily') return { ...state, lastDaily: pragueClock(now).date };
+	if (job === 'sessions') return { ...state, lastSessions: now.getTime() };
+	return { ...state, lastWindow: now.getTime() };
 }

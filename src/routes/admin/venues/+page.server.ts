@@ -66,7 +66,7 @@ export const actions: Actions = {
 			lon: found.lon,
 			userId: admin.id
 		});
-		log.info('venue fixed', { userId: admin.id, venueId, ...r });
+		log.audit('venue.fixed', { userId: admin.id, venueId, ...r }, { msg: 'venue fixed' });
 		return { venueId, venueName: await venueName(venueId), done: 'fixed' as const, ...r };
 	},
 
@@ -76,7 +76,11 @@ export const actions: Actions = {
 		const venueId = Number((await request.formData()).get('venueId'));
 		if (!Number.isInteger(venueId)) return fail(400, { venueId, error: 'Neplatná hala.' });
 		const r = await clearVenueFix(db, getMaps(db), venueId);
-		log.info('venue fix removed', { userId: admin.id, venueId, ...r });
+		log.audit(
+			'venue.fix_removed',
+			{ userId: admin.id, venueId, ...r },
+			{ msg: 'venue fix removed' }
+		);
 		return { venueId, venueName: await venueName(venueId), done: 'reverted' as const, ...r };
 	}
 };

@@ -1,9 +1,11 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import { and, asc, eq } from 'drizzle-orm';
 import { requireApproved } from '#lib/server/auth/guards.ts';
+import { deleteSessionCookie, invalidateUserSessions } from '#lib/server/auth/session.ts';
 import { calendarToken, setCalendarToken } from '#lib/server/calendar/feed.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { appPlace, appTrip, appUser } from '#lib/server/db/schema/index.ts';
+import { log } from '#lib/server/log.ts';
 import { addressNotFound, getMaps, locate } from '#lib/server/travel/service.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -37,12 +39,22 @@ export const actions: Actions = {
 		const user = requireApproved(locals.user);
 		const renewed = (await calendarToken(getDb(), user.id)) !== null;
 		await setCalendarToken(getDb(), user.id, true);
+		log.audit(renewed ? 'calendar.rotated' : 'calendar.enabled');
 		return { calendarRenewed: renewed };
 	},
 	calendarOff: async ({ locals }) => {
 		const user = requireApproved(locals.user);
 		await setCalendarToken(getDb(), user.id, false);
+		log.audit('calendar.disabled');
 		return { calendarOff: true };
+	},
+	/** "Odhlásit ze všech zařízení": ends every session of the account, this one included */
+	logoutAll: async ({ cookies, locals }) => {
+		const user = requireApproved(locals.user);
+		const sessions = await invalidateUserSessions(getDb(), user.id);
+		log.audit('auth.logout_all', { sessions });
+		deleteSessionCookie(cookies);
+		redirect(303, '/login');
 	},
 	home: async ({ locals, request }) => {
 		const user = requireApproved(locals.user);
@@ -52,7 +64,7 @@ export const actions: Actions = {
 		if (address.length > 300) return fail(400, { homeError: 'Adresa je moc dlouhá.' });
 		const found = await locate(getDb(), form, address);
 		if (!found) return fail(400, { homeError: addressNotFound(getDb()) });
-		await getDb().transaction(async (tx) => {
+		const autoTrips = await getDb().transaction(async (tx) => {
 			await tx
 				.update(appUser)
 				.set({
@@ -64,8 +76,14 @@ export const actions: Actions = {
 				.where(eq(appUser.id, user.id));
 			// default trips start at the old home: drop them, "Spočítat nevyplněné dny" recomputes them;
 			// confirmed ones get the new home when opened and saved in the wizard
-			await tx.delete(appTrip).where(and(eq(appTrip.userId, user.id), eq(appTrip.status, 'auto')));
+			const dropped = await tx
+				.delete(appTrip)
+				.where(and(eq(appTrip.userId, user.id), eq(appTrip.status, 'auto')))
+				.returning({ id: appTrip.id });
+			return dropped.length;
 		});
+		// never the address itself (ADR 0012)
+		log.audit('profile.home_changed', { autoTripsDropped: autoTrips });
 		return { homeSaved: true };
 	},
 	addPlace: async ({ locals, request }) => {
@@ -88,18 +106,23 @@ export const actions: Actions = {
 			municipality: found.municipality ?? null,
 			updatedAt: new Date()
 		};
-		await getDb()
+		const [place] = await getDb()
 			.insert(appPlace)
 			.values(values)
-			.onConflictDoUpdate({ target: [appPlace.userId, appPlace.label], set: values });
+			.onConflictDoUpdate({ target: [appPlace.userId, appPlace.label], set: values })
+			.returning({ id: appPlace.id });
+		log.audit('profile.place_saved', { placeId: place?.id ?? null });
 		return { placeSaved: label };
 	},
 	deletePlace: async ({ locals, request }) => {
 		const user = requireApproved(locals.user);
 		const id = Number((await request.formData()).get('id'));
-		await getDb()
+		if (!Number.isInteger(id)) return fail(400, { placeError: 'Neplatné místo.' });
+		const deleted = await getDb()
 			.delete(appPlace)
-			.where(and(eq(appPlace.id, id), eq(appPlace.userId, user.id)));
+			.where(and(eq(appPlace.id, id), eq(appPlace.userId, user.id)))
+			.returning({ id: appPlace.id });
+		log.audit('profile.place_deleted', { placeId: id, deleted: deleted.length > 0 });
 		return { placeDeleted: true };
 	}
 };

@@ -6,25 +6,29 @@ Rozhodnutí a důvody: ADR 0007 v `docs/agent-context`.
 
 Workflow `.github/workflows/ci-cd.yml`:
 
-| Job                | Kdy                                 | Co dělá                                                                                                                             |
-| ------------------ | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Lint, types, tests | každý PR a push                     | `npm run lint`, `npm run check`, unit testy, kontrola, že schéma má commitnutou migraci                                             |
-| Docker image       | po úspěšném checku                  | build image, smoke test (migrace, `/healthz`, login za proxy, CSRF, CLI). Na `master` push do GHCR jako `:<commit sha>` a `:latest` |
-| Deploy to VPS      | `master` (push nebo ruční spuštění) | SSH na VPS, nahraje `compose.yaml` + `deploy.sh`, `docker compose pull` + `up -d`, počká, až je aplikace healthy                    |
+| Job                | Kdy                                 | Co dělá                                                                                                                                                                |
+| ------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lint, types, tests | každý PR a push                     | `npm run lint`, `npm run check`, unit testy, kontrola, že schéma má commitnutou migraci                                                                                |
+| Docker image       | po úspěšném checku                  | build image, smoke test (migrace, `/healthz`, login za proxy, CSRF, CLI, hlavičky, limity 429, port metrik). Na `master` push do GHCR jako `:<commit sha>` a `:latest` |
+| Deploy to VPS      | `master` (push nebo ruční spuštění) | SSH na VPS, nahraje `compose.yaml` + `deploy.sh`, `docker compose pull` + `up -d`, počká, až je aplikace healthy                                                       |
 
 Deploy se přeskočí, dokud v repu není proměnná `VPS_HOST`. Ruční redeploy: Actions → CI/CD → Run
 workflow (větev `master`).
 
 Na VPS běží jeden image ve více rolích (`compose.yaml`):
 
-| Služba      | Co                                                                       |
-| ----------- | ------------------------------------------------------------------------ |
-| `db`        | PostgreSQL 17, volume `pgdata`                                           |
-| `rabbitmq`  | fronta syncu, management UI na `127.0.0.1:15672`                         |
-| `migrate`   | jednorázově aplikuje migrace před každým startem aplikace (idempotentní) |
-| `app`       | SvelteKit web na `127.0.0.1:3000` a v síti proxy jako `cbf-ref-app:3000` |
-| `worker`    | stahování z ČBF a normalizace (1 request / 2–3 s)                        |
-| `scheduler` | denní obnova (`CBF_DAILY_AT`, výchozí 04:30) a okno zápasů každých 6 h   |
+| Služba              | Co                                                                                             |
+| ------------------- | ---------------------------------------------------------------------------------------------- |
+| `db`                | PostgreSQL 17, volume `pgdata`                                                                 |
+| `rabbitmq`          | fronta syncu, management UI na `127.0.0.1:15672`                                               |
+| `migrate`           | jednorázově aplikuje migrace před každým startem aplikace (idempotentní)                       |
+| `app`               | SvelteKit web na `127.0.0.1:3000` a v síti proxy jako `cbf-ref-app:3000`                       |
+| `worker`            | stahování z ČBF a normalizace (1 request / 2–3 s)                                              |
+| `scheduler`         | denní obnova (`CBF_DAILY_AT`, výchozí 04:30) a okno zápasů každých 6 h, hodinový úklid session |
+| `postgres-exporter` | metriky Postgresu pro Prometheus (jen s `POSTGRES_MONITOR_PASSWORD`, krok 6)                   |
+
+Sítě: `proxy` (NPM, jen `app`), `cbf-ref-amqp` (jen RabbitMQ pro jiné aplikace, krok 7) a
+`cbf-ref-metrics` (metriky pro tvůj Prometheus, krok 6). Obě sítě založí `deploy.sh` s `--internal`.
 
 ## 1. Příprava VPS (jednou)
 
@@ -111,7 +115,10 @@ V NPM nastav proxy host takhle:
 - **Forward Port:** `3000`
 - **Scheme:** `http`
 
-NPM posílá `Host` i `X-Forwarded-Proto` sám. Když access list s basic auth vrací 403 (stránka
+NPM posílá `Host`, `X-Forwarded-Proto` i `X-Forwarded-For` sám. Aplikace bere IP klienta
+z nejpravější adresy `X-Forwarded-For`, tu připojuje NPM (`ADDRESS_HEADER=x-forwarded-for`,
+`XFF_DEPTH=1` v image, ADR 0011). Adresu, kterou si klient do hlavičky napíše sám, tak nepoužije.
+Když před NPM přidáš další proxy (např. Cloudflare), nastav v `.env` `XFF_DEPTH=2`. Když access list s basic auth vrací 403 (stránka
 `403 Forbidden` / `openresty`), přidej mu v záložce **Access** pravidlo `allow` → `all`.
 „Satisfy Any“ nech vypnuté, jinak by stránka šla otevřít i bez hesla.
 
@@ -193,14 +200,92 @@ echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-opensearch.conf && su
   - `app_msg:"task failed permanently"`: co skončilo v dead-letter frontě (`app_endpoint`,
     `app_params`).
   - `app_msg:"account review"`: rozhodnutí o účtech.
+- **Bezpečnostní události** (ADR 0012) mají stálý název v `app_event`, IP v `app_ip`, účet
+  v `app_userId` a route v `app_route`. Vhodné na alerty (_Alerts → Event Definitions_):
+  - `app_event:"authz.denied" AND app_reason:not_admin`: přihlášený uživatel zkouší správu.
+  - `app_event:"authz.denied"`: odepřený přístup (`app_guard`, `app_reason`: `anonymous`,
+    `pending`, `rejected`, `unpaired`, `not_admin`).
+  - `app_event:"ratelimit.exceeded"`: odpovědi 429 (`app_rule`, `app_retryAfter`).
+  - `app_event:"auth.login_failed"`: neúspěšné přihlášení (`app_reason`: `bad_state`, `google`,
+    `email`, `conflict`).
+  - `app_event:"calendar.token_invalid"`: neznámá adresa kalendáře (hádání tokenu).
+  - `app_event:"csp.violation"`: co by CSP zablokovala (`app_directive`, `app_blocked`).
+  - `app_event:"error.unhandled"`: neošetřené výjimky (bez parametrů dotazů).
+  - `app_event:("auth.logout_all" OR "calendar.rotated" OR "profile.home_changed")`: změny účtu.
+  - `app_event:"session.cleanup"`: hodinový úklid session (`app_deleted`, `app_sessions`).
+  - `app_event:("own_game.deleted" OR "trip.reset" OR "profile.place_deleted")`: mazání dat.
+  - `app_ip:unknown AND app_msg:request`: requesty bez IP, tj. proxy neposílá `X-Forwarded-For`.
 - **Retence:** výchozí index set Graylogu (rotace a mazání starých indexů). Nastavíš ji v
   _System → Indices_. Data jsou ve volumes `opensearchdata`, `mongodata` a `graylogdata`.
 - Když logovací stack neběží, aplikace funguje dál: Docker posílá GELF přes UDP a deploy na
   zdraví Graylogu nečeká.
 
-## 6. První spuštění
+## 6. Metriky pro Prometheus a Grafanu
 
-1. Dokonči kroky 1–5, potom mergni PR do `master`. Workflow image sestaví, publikuje a nasadí.
+App, worker a scheduler mají Prometheus `/metrics` na portu 9464, RabbitMQ na 15692 a Postgres
+přes `postgres-exporter` (ADR 0016). Port 9464 reverse proxy nevidí. Všechny tyhle služby jsou
+v síti `cbf-ref-metrics` (`METRICS_NETWORK`), kam se připojí tvůj Prometheus. Nic jiného
+ze stacku v ní není.
+
+1. Metriky Postgresu (volitelné): do `.env` přidej heslo read-only role `cbf_monitor`.
+   `deploy.sh` pak roli založí (`pg_monitor`, bez přístupu k tabulkám) a spustí exporter:
+
+   ```sh
+   echo "POSTGRES_MONITOR_PASSWORD=$(openssl rand -hex 24)" >> /opt/cbf-ref/.env
+   ```
+
+2. Připoj Prometheus do sítě. Síť vznikne při prvním deployi, do té doby ji vytvoř ručně
+   `docker network create --internal cbf-ref-metrics`. Natrvalo v compose Promethea:
+
+   ```yaml
+   services:
+     prometheus:
+       networks: [default, cbf-ref-metrics]
+   networks:
+     cbf-ref-metrics:
+       external: true
+   ```
+
+   Nebo jednorázově (do přestavění kontejneru): `docker network connect cbf-ref-metrics <kontejner>`.
+   Prometheus mimo Docker se do `--internal` sítě nedostane, v tom případě je potřeba publikovat
+   porty na `127.0.0.1`.
+
+3. Do `scrape_configs` vlož joby z `deploy/monitoring/prometheus-scrape.yml`. Názvy jobů
+   (`cbf-ref-*`) nech, dashboardy i alerty na nich filtrují.
+4. Alerty: `deploy/monitoring/prometheus-rules.yml` přidej do `rule_files` (s Alertmanagerem),
+   nebo ho naimportuj do Grafany (_Alerting → Alert rules → Import_, datasource tvůj Prometheus).
+5. Dashboardy: v Grafaně _Dashboards → New → Import_ nahraj `deploy/monitoring/grafana/cbf-ref-app.json`
+   (provoz, bezpečnost, Mapy.com/Google, procesy) a `cbf-ref-sync.json` (sync ČBF, fronty,
+   Postgres), datasource vyber při importu.
+
+Kontrola: v Prometheu _Status → Targets_ jsou joby `cbf-ref-*` ve stavu `UP`. Ručně z kontejneru
+Promethea: `wget -qO- http://cbf-ref-app:9464/metrics | head`.
+
+## 7. RabbitMQ pro jinou aplikaci
+
+RabbitMQ je kromě sítě stacku i v síti `cbf-ref-amqp` (`AMQP_NETWORK`). Tam je sám, takže
+jiná aplikace, která se připojí jen do ní, nevidí Postgres, MongoDB ani OpenSearch (ADR 0015).
+Při prvním deployi ji `deploy.sh` založí s `--internal` a RabbitMQ se jednou restartuje
+(worker se sám znovu připojí).
+
+Pro jinou aplikaci založ vlastní vhost a uživatele, heslo `cbf` jí nedávej:
+
+```sh
+cd /opt/cbf-ref
+docker compose exec rabbitmq rabbitmqctl add_vhost other
+docker compose exec rabbitmq rabbitmqctl add_user other '<heslo>'
+docker compose exec rabbitmq rabbitmqctl set_permissions -p other other '.*' '.*' '.*'
+```
+
+V jejím compose: `networks: { cbf-ref-amqp: { external: true } }`. Připojuje se na
+`amqp://other:<heslo>@cbf-ref-rabbitmq:5672/other`.
+
+**Návrat:** odeber síť `amqp` u služby `rabbitmq` v `compose.yaml`, nasaď a pak
+`docker network rm cbf-ref-amqp`.
+
+## 8. První spuštění
+
+1. Dokonči kroky 1–5 (6 a 7 jsou volitelné), potom mergni PR do `master`. Workflow image sestaví, publikuje a nasadí.
    Průběh uvidíš v Actions, na VPS přes `docker compose ps` v `/opt/cbf-ref`.
 2. Ověř stav:
 
