@@ -178,6 +178,16 @@ export const mealRates: MealRates[] = [
 			{ hours: 12, amount: 236 },
 			{ hours: 18, amount: 370 }
 		]
+	},
+	{
+		validFrom: '2027-01-01',
+		provenance: 'document',
+		source: 'Přehled odměn rozhodčích 2026/27 (aktualizace k 1. 1. 2027)',
+		tiers: [
+			{ hours: 5, amount: 162 },
+			{ hours: 12, amount: 245 },
+			{ hours: 18, amount: 385 }
+		]
 	}
 ];
 

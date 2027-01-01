@@ -133,7 +133,10 @@ const cbf2023: Partial<Record<FeeKey, number>> = {
 	'nrl.dorost': 600
 };
 
-/** Raise approved by the ČBF board on 23. 9. 2026 (minutes of the ČABR board of 22. 9. 2026). */
+/**
+ * Raise approved by the ČBF board on 23. 9. 2026 (minutes of the ČABR board of 22. 9. 2026),
+ * confirmed by the overview 2026/27 version 4 (update of 1. 1. 2027).
+ */
 const cbf2027: Partial<Record<FeeKey, number>> = {
 	...cbf2023,
 	'cbf.m.liga1': 1950,
@@ -228,7 +231,8 @@ export const schedules: FeeSchedule[] = [
 		scope: 'cbf',
 		validFrom: '2027-01-01',
 		provenance: 'document',
-		source: 'Zápis VV ČABR 22. 9. 2026: zvýšení od 1. 1. 2027',
+		source:
+			'Přehled odměn rozhodčích 2026/27 (aktualizace k 1. 1. 2027), dříve zápis VV ČABR 22. 9. 2026',
 		singleReferee: cbfSingle,
 		rates: cbf2027
 	},
